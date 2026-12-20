@@ -1,0 +1,6 @@
+{
+  "name": "Gendev Worship Arranger",
+  "description": "Aplikasi arranger keyboard virtual bergaya Yamaha PSR untuk musik dan ibadah gereja dengan 18 style, sintesis multi-instrumen real-time, sinkronisasi lirik-chord, dan mixer 10 kanal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

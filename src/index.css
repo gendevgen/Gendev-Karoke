@@ -1,0 +1,142 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-canvas: #0B0D12;
+  --color-surface: #12151E;
+  --color-surface-elevated: #171B26;
+  --color-recessed: #0E1118;
+  --color-hairline: rgba(255, 255, 255, 0.08);
+  --color-hairline-strong: rgba(255, 255, 255, 0.14);
+  --color-accent: #8B5CF6;
+  --color-accent-strong: #7C3AED;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    height: 100%;
+    overflow-x: hidden;
+    font-family: var(--font-sans);
+    background-color: #0B0D12;
+    color: #E6E8EF;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(255, 255, 255, 0.25);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision range fader styling for console mixer & controls */
+input[type="range"].console-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].console-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+input[type="range"].console-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: #E6E8EF;
+  border: 1px solid #0B0D12;
+  margin-top: -5px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+
+input[type="range"].console-slider::-webkit-slider-thumb:hover {
+  background: #A78BFA;
+}
+
+input[type="range"].console-slider::-moz-range-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+input[type="range"].console-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: #E6E8EF;
+  border: 1px solid #0B0D12;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+input[type="range"].vertical-fader {
+  -webkit-appearance: none;
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].vertical-fader::-webkit-slider-runnable-track {
+  width: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+}
+
+input[type="range"].vertical-fader::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 12px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #F1F5F9 0%, #CBD5E1 48%, #94A3B8 52%, #E2E8F0 100%);
+  border: 1px solid #0B0D12;
+  margin-left: -9px;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.65);
+}
+
+input[type="range"].vertical-fader::-moz-range-track {
+  width: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+}
+
+input[type="range"].vertical-fader::-moz-range-thumb {
+  width: 24px;
+  height: 12px;
+  border-radius: 2px;
+  background: #E2E8F0;
+  border: 1px solid #0B0D12;
+}

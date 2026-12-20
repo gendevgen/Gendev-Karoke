@@ -1,0 +1,12 @@
+{
+  "appId": "id.gendev.karaoke",
+  "appName": "Gendev Karaoke",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0B0D12",
+    "allowMixedContent": false
+  }
+}

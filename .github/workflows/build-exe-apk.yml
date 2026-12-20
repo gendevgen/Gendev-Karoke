@@ -1,0 +1,405 @@
+name: Build EXE & APK (Release + Debug)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      custom_version:
+        description: 'Versi manual opsional (contoh: 1.2.0). Kosongkan untuk otomatis.'
+        required: false
+        default: ''
+      skip_exe:
+        description: 'Lewati build EXE jika tidak perlu'
+        type: boolean
+        default: false
+      skip_apk:
+        description: 'Lewati build APK jika tidak perlu'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ------------------------------------------------------------------
+  # 1. PREPARE: Hitung versi otomatis & build web dist/ sekali saja
+  #    Jika job EXE/APK gagal, Re-run failed jobs akan langsung memakai
+  #    artifact web-dist tanpa mengulang build dari awal!
+  # ------------------------------------------------------------------
+  prepare:
+    name: Siapkan Versi & Build Web
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tentukan Nomor Versi Otomatis
+        id: ver
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.custom_version }}" ]; then
+            VERSION="${{ github.event.inputs.custom_version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="1.0.${{ github.run_number }}"
+          fi
+          VERSION_CODE="${{ github.run_number }}"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Building Gendev Karaoke ${TAG} (code ${VERSION_CODE})"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Cache node_modules
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: web-nm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json') }}
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Update versi package.json (build-time)
+        run: npm version "${{ steps.ver.outputs.version }}" --no-git-tag-version --allow-same-version
+
+      - name: Build Web App (Vite)
+        env:
+          VITE_APP_VERSION: ${{ steps.ver.outputs.version }}
+        run: npm run build
+
+      - name: Simpan artifact web-dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist-${{ steps.ver.outputs.tag }}
+          path: |
+            dist
+            package.json
+            electron
+            electron-builder.json
+            capacitor.config.json
+          retention-days: 7
+
+  # ------------------------------------------------------------------
+  # 2. WINDOWS EXE — RELEASE (NSIS Installer)
+  # ------------------------------------------------------------------
+  build-exe-release:
+    name: Build Windows EXE (Release)
+    needs: prepare
+    if: ${{ github.event.inputs.skip_exe != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache Electron & electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-cache-win-${{ runner.os }}-v1
+          restore-keys: |
+            electron-cache-win-
+
+      - name: Install Electron & electron-builder (CI only)
+        run: npm install --no-save electron@35 electron-builder@25
+
+      - name: Build EXE Release (Installer NSIS)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win nsis --x64 --config electron-builder.json -c.win.artifactName="Gendev-Karaoke-v${{ needs.prepare.outputs.version }}-Release-Setup-x64.exe"
+
+      - name: Upload EXE Release
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe-release-${{ needs.prepare.outputs.tag }}
+          path: release-exe/*Release-Setup*.exe
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # 3. WINDOWS EXE — DEBUG (Portable + DevTools aktif)
+  # ------------------------------------------------------------------
+  build-exe-debug:
+    name: Build Windows EXE (Debug)
+    needs: prepare
+    if: ${{ github.event.inputs.skip_exe != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache Electron & electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-cache-win-${{ runner.os }}-v1
+          restore-keys: |
+            electron-cache-win-
+
+      - name: Install Electron & electron-builder (CI only)
+        run: npm install --no-save electron@35 electron-builder@25
+
+      - name: Aktifkan mode Debug di electron/main.cjs
+        shell: bash
+        run: |
+          sed -i "s/const isDebug = .*/const isDebug = true;/" electron/main.cjs
+
+      - name: Build EXE Debug (Portable)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win portable --x64 --config electron-builder.json -c.win.artifactName="Gendev-Karaoke-v${{ needs.prepare.outputs.version }}-Debug-Portable-x64.exe"
+
+      - name: Upload EXE Debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe-debug-${{ needs.prepare.outputs.tag }}
+          path: release-exe/*Debug-Portable*.exe
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # 4. ANDROID APK — DEBUG
+  # ------------------------------------------------------------------
+  build-apk-debug:
+    name: Build Android APK (Debug)
+    needs: prepare
+    if: ${{ github.event.inputs.skip_apk != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache Gradle & Android Build Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-v1
+          restore-keys: |
+            gradle-android-
+
+      - name: Install Capacitor (CI only)
+        run: npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Tambah & Sinkronisasi project Android
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Set versionCode & versionName otomatis
+        shell: bash
+        run: |
+          sed -i "s/versionCode [0-9]*/versionCode ${{ needs.prepare.outputs.version_code }}/" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${{ needs.prepare.outputs.version }}\"/" android/app/build.gradle
+
+      - name: Compile APK Debug
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --build-cache
+          cp app/build/outputs/apk/debug/app-debug.apk "../Gendev-Karaoke-v${{ needs.prepare.outputs.version }}-Debug.apk"
+
+      - name: Upload APK Debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug-${{ needs.prepare.outputs.tag }}
+          path: Gendev-Karaoke-v*-Debug.apk
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # 5. ANDROID APK — RELEASE
+  # ------------------------------------------------------------------
+  build-apk-release:
+    name: Build Android APK (Release)
+    needs: prepare
+    if: ${{ github.event.inputs.skip_apk != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist-${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Cache Gradle & Android Build Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-v1
+          restore-keys: |
+            gradle-android-
+
+      - name: Install Capacitor (CI only)
+        run: npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Tambah & Sinkronisasi project Android
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Set versionCode & versionName otomatis
+        shell: bash
+        run: |
+          sed -i "s/versionCode [0-9]*/versionCode ${{ needs.prepare.outputs.version_code }}/" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${{ needs.prepare.outputs.version }}\"/" android/app/build.gradle
+
+      - name: Siapkan Keystore Release (pakai Secret jika ada, atau keystore uji)
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/release.keystore
+            echo "KS_PASS=${KS_PASS}" >> $GITHUB_ENV
+            echo "KEY_ALIAS=${KEY_ALIAS}" >> $GITHUB_ENV
+            echo "KEY_PASS=${KEY_PASS}" >> $GITHUB_ENV
+          else
+            keytool -genkeypair -v -storetype PKCS12 \
+              -keystore android/app/release.keystore \
+              -alias gendevkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass gendev123 -keypass gendev123 \
+              -dname "CN=Gendev Karaoke, O=Gendev, C=ID"
+            echo "KS_PASS=gendev123" >> $GITHUB_ENV
+            echo "KEY_ALIAS=gendevkey" >> $GITHUB_ENV
+            echo "KEY_PASS=gendev123" >> $GITHUB_ENV
+          fi
+
+      - name: Tambahkan konfigurasi signing Release
+        shell: bash
+        run: |
+          cat >> android/app/build.gradle <<EOF
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file('release.keystore')
+                      storePassword System.getenv('KS_PASS')
+                      keyAlias System.getenv('KEY_ALIAS')
+                      keyPassword System.getenv('KEY_PASS')
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile APK Release
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --build-cache
+          cp app/build/outputs/apk/release/app-release.apk "../Gendev-Karaoke-v${{ needs.prepare.outputs.version }}-Release.apk"
+
+      - name: Upload APK Release
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-release-${{ needs.prepare.outputs.tag }}
+          path: Gendev-Karaoke-v*-Release.apk
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # 6. PUBLISH GITHUB RELEASE OTOMATIS (semua hasil yang sukses)
+  # ------------------------------------------------------------------
+  publish-release:
+    name: Publikasikan GitHub Release
+    needs: [prepare, build-exe-release, build-exe-debug, build-apk-debug, build-apk-release]
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Unduh semua artifact yang berhasil
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          pattern: '*'
+          merge-multiple: true
+
+      - name: Bersihkan file web-dist dari lampiran release
+        id: assets
+        run: |
+          mkdir -p final-assets
+          find release-files -maxdepth 3 \( -name "*.exe" -o -name "*.apk" \) -exec cp {} final-assets/ \;
+          ls -la final-assets
+          if [ -n "$(ls -A final-assets)" ]; then
+            echo "has_files=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_files=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Buat / Perbarui GitHub Release ${{ needs.prepare.outputs.tag }}
+        if: steps.assets.outputs.has_files == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Gendev Karaoke ${{ needs.prepare.outputs.tag }}
+          body: |
+            Build otomatis untuk commit `${{ github.sha }}`.
+
+            ### Status Build
+            - Windows EXE Release: **${{ needs.build-exe-release.result }}**
+            - Windows EXE Debug: **${{ needs.build-exe-debug.result }}**
+            - Android APK Release: **${{ needs.build-apk-release.result }}**
+            - Android APK Debug: **${{ needs.build-apk-debug.result }}**
+
+            > Jika salah satu job gagal, klik **Re-run failed jobs** di tab Actions untuk melanjutkan hanya bagian yang gagal dari cache tanpa mengulang semuanya dari awal.
+          files: final-assets/*
+          make_latest: 'true'
