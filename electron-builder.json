@@ -4,6 +4,7 @@
   "extraMetadata": {
     "main": "electron/main.cjs"
   },
+  "npmRebuild": false,
   "directories": {
     "output": "release-exe"
   },
