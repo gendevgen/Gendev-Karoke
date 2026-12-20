@@ -16,6 +16,21 @@ type FrameInput = {
   dataBase64: string;
 };
 
+type EnergyInput = {
+  timeSec: number;
+  level: number;
+};
+
+type GroundingSource = {
+  url: string;
+  title?: string;
+};
+
+type SyncedLineOutput = {
+  timeSec: number;
+  text: string;
+};
+
 type AlignRequestBody = {
   title?: string;
   durationSec?: number;
@@ -26,7 +41,9 @@ type AlignRequestBody = {
     reff?: string;
     akhir?: string;
   };
+  energyCurve?: EnergyInput[];
   frames?: FrameInput[];
+  useSearchGrounding?: boolean;
 };
 
 function formatMmSs(sec: number): string {
@@ -48,7 +65,50 @@ const ai = new GoogleGenAI({
 });
 
 const app = express();
-app.use(express.json({ limit: '16mb' }));
+app.use(express.json({ limit: '20mb' }));
+
+async function fetchSongStructureGrounding(title: string): Promise<{
+  summary: string;
+  sources: GroundingSource[];
+}> {
+  const cleanTitle = title.replace(/\([^)]*\)|\[[^\]]*\]|karaoke|minus\s*one|hd|lirik|lyric|instrumental/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleanTitle || cleanTitle.length < 3) {
+    return { summary: '', sources: [] };
+  }
+
+  try {
+    const searchRes = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Cari informasi singkat tentang struktur lagu "${cleanTitle}" (apakah lagu rohani/ibadah, urutan bagian seperti Intro, Bait/Verse, Reff/Chorus, Bridge, Ending, dan tema umumnya). Jangan salin lirik penuh berhak cipta—cukup ringkasan struktur bagian dan petunjuk transisi musik dalam 3-4 kalimat singkat berbahasa Indonesia.`,
+      tools: [{ type: 'google_search' }],
+      store: false,
+    });
+
+    const sources: GroundingSource[] = [];
+    const seen = new Set<string>();
+    for (const step of searchRes.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && !seen.has(ann.url)) {
+                seen.add(ann.url);
+                sources.push({ url: ann.url, title: ann.title });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      summary: searchRes.output_text?.trim() ?? '',
+      sources: sources.slice(0, 5),
+    };
+  } catch {
+    return { summary: '', sources: [] };
+  }
+}
 
 app.post('/api/ai/align-markers', async (req, res) => {
   try {
@@ -97,34 +157,63 @@ app.post('/api/ai/align-markers', async (req, res) => {
               Number.isFinite(f.timeSec) &&
               typeof f.dataBase64 === 'string' &&
               f.dataBase64.length > 0 &&
-              f.dataBase64.length < 400_000
+              f.dataBase64.length < 450_000
           )
-          .slice(0, 10)
+          .slice(0, 14)
       : [];
 
+    const safeEnergy = Array.isArray(body.energyCurve)
+      ? body.energyCurve
+          .filter(
+            (e): e is EnergyInput =>
+              Boolean(e) &&
+              typeof e.timeSec === 'number' &&
+              typeof e.level === 'number' &&
+              Number.isFinite(e.timeSec) &&
+              Number.isFinite(e.level)
+          )
+          .slice(0, 64)
+      : [];
+
+    // Step A: Optional Google Search Grounding for song structure context
+    const grounding = body.useSearchGrounding
+      ? await fetchSongStructureGrounding(title)
+      : { summary: '', sources: [] };
+
+    const energySummary =
+      safeEnergy.length > 0
+        ? safeEnergy.map((e) => `${formatMmSs(e.timeSec)}:${Math.round(e.level)}`).join(', ')
+        : '';
+
     const promptLines = [
-      `Analisis audio lagu karaoke berikut (judul: "${title}", total durasi: ${durationSec.toFixed(1)} detik / ${formatMmSs(durationSec)}).`,
-      'Tugasmu adalah menentukan 6 batas waktu menit:detik (dalam satuan detik desimal, mis. 18.5) yang paling akurat untuk aplikasi karaoke ibadah:',
-      '1. awalStart: detik ketika lirik / nyanyian bagian AWAL (Bait / Verse pertama) benar-benar mulai dinyanyikan (setelah intro musik jika ada).',
-      '2. awalEnd: detik ketika bagian AWAL selesai sebelum masuk Reff/Chorus.',
-      '3. reffStart: detik ketika bagian REFF (Chorus / puncak lagu) mulai dinyanyikan.',
-      '4. reffEnd: detik ketika bagian REFF utama berakhir.',
-      '5. akhirStart: detik ketika bagian AKHIR (Ending / Outro / pengulangan penutup) mulai.',
-      `6. akhirEnd: detik ketika lagu benar-benar selesai / mulai fade out akhir (tidak boleh melebihi ${durationSec.toFixed(1)}).`,
+      `Analisis karaoke lagu "${title}" (total durasi: ${durationSec.toFixed(1)} detik / ${formatMmSs(durationSec)}).`,
+      'Catatan penting: audio karaoke sering berupa minus-one (tanpa vokal), jadi WAJIB padukan (1) gambar Smart Scene-Change frame layar video jika tersedia, (2) kurva energi instrumen RMS (0-100), dan (3) konteks struktur lagu.',
       '',
-      'Aturan penting:',
-      '- Semua nilai harus berada di antara 0 dan total durasi.',
-      '- Pastikan urutan logis: awalStart < awalEnd <= reffStart < reffEnd <= akhirStart < akhirEnd.',
-      safeFrames.length > 0
-        ? '- Gunakan gambar cuplikan layar video karaoke yang dilampirkan beserta label waktunya untuk membaca teks lirik di layar dan memastikan perpindahan bagian lebih akurat.'
-        : '- Dengarkan perubahan aransemen musik, energi instrumen, drum/strings, dan vokal untuk menentukan pergantian AWAL, REFF, dan AKHIR.',
-      hasExisting
-        ? '- Pengguna sudah menuliskan sebagian/seluruh lirik di bawah. Pertahankan teks lirik pengguna dan sesuaikan penempatannya ke bagian AWAL, REFF, dan AKHIR secara tepat:'
-        : '- Jika lirik terdengar atau terlihat di cuplikan layar video, tuliskan lirik ringkas yang akurat untuk masing-masing bagian AWAL, REFF, dan AKHIR (jika instrumental murni tanpa teks terlihat, biarkan string kosong atau tulis petunjuk singkat seperti "(Instrumental)").',
+      'Tentukan 6 batas waktu menit:detik (satuan detik desimal):',
+      '1. awalStart: detik mulai lirik/bagian AWAL (Bait / Verse pertama, melewati intro instrumen kosong jika terlihat di frame/energi).',
+      '2. awalEnd: detik berakhirnya bagian AWAL.',
+      '3. reffStart: detik mulai bagian REFF (Chorus / puncak energi).',
+      '4. reffEnd: detik berakhirnya bagian REFF utama.',
+      '5. akhirStart: detik mulai bagian AKHIR (Outro / penutup).',
+      `6. akhirEnd: detik berakhirnya lagu / batas akhir potong MP3 (<= ${durationSec.toFixed(1)}).`,
+      '',
+      'Selain 6 batas di atas, kembalikan pula:',
+      '- lyricsAwal, lyricsReff, lyricsAkhir: lirik ringkas masing-masing bagian (pertahankan lirik pengguna jika sudah diisi; jika belum diisi, baca langsung teks lirik yang terlihat di cuplikan layar video!).',
+      '- syncedLines: daftar lirik per baris berurutan [{ timeSec, text }] sesuai waktu tampil tiap baris teks di cuplikan layar video atau estimasi tempo bagian lagu agar bisa di-highlight otomatis saat MP3 diputar.',
+      '- notes: penjelasan singkat 1-2 kalimat bahasa Indonesia tentang perubahan energi dan lirik yang terdeteksi.',
+      '',
+      'Urutan wajib: awalStart < awalEnd <= reffStart < reffEnd <= akhirStart < akhirEnd.',
     ];
 
+    if (energySummary) {
+      promptLines.push('', `Kurva energi musik RMS per waktu (0=pelan, 100=puncak/full band):\n${energySummary}`);
+    }
+    if (grounding.summary) {
+      promptLines.push('', `Konteks struktur dari pencarian web:\n${grounding.summary}`);
+    }
     if (hasExisting) {
       promptLines.push(
+        '',
         `[Lirik AWAL dari pengguna]:\n${existingAwal || '(kosong)'}`,
         `[Lirik REFF dari pengguna]:\n${existingReff || '(kosong)'}`,
         `[Lirik AKHIR dari pengguna]:\n${existingAkhir || '(kosong)'}`
@@ -146,7 +235,7 @@ app.post('/api/ai/align-markers', async (req, res) => {
     if (safeFrames.length > 0) {
       inputBlocks.push({
         type: 'text',
-        text: 'Cuplikan frame video karaoke beserta waktu tampilnya:',
+        text: `Hasil Smart Scene-Change Scan (${safeFrames.length} frame saat teks layar video berubah):`,
       });
       for (const frame of safeFrames) {
         inputBlocks.push({
@@ -169,7 +258,7 @@ app.post('/api/ai/align-markers', async (req, res) => {
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction:
-        'Anda adalah ahli sinkronisasi audio dan lirik karaoke profesional berbahasa Indonesia. Kembalikan hanya JSON valid sesuai schema yang diminta. Berikan estimasi detik seakurat mungkin berdasarkan audio dan cuplikan layar video.',
+        'Anda adalah ahli sinkronisasi karaoke video & audio profesional berbahasa Indonesia. Baca teks lirik pada frame layar video secara teliti beserta timestamp-nya, padukan dengan kurva energi musik RMS, dan kembalikan hanya JSON valid sesuai schema.',
       input: inputBlocks,
       store: false,
       response_format: {
@@ -184,10 +273,22 @@ app.post('/api/ai/align-markers', async (req, res) => {
             reffEnd: { type: 'number', description: 'Detik akhir bagian REFF' },
             akhirStart: { type: 'number', description: 'Detik mulai bagian AKHIR' },
             akhirEnd: { type: 'number', description: 'Detik akhir bagian AKHIR / batas akhir MP3' },
-            lyricsAwal: { type: 'string', description: 'Lirik bagian AWAL sesuai audio/video' },
-            lyricsReff: { type: 'string', description: 'Lirik bagian REFF sesuai audio/video' },
-            lyricsAkhir: { type: 'string', description: 'Lirik bagian AKHIR sesuai audio/video' },
-            notes: { type: 'string', description: 'Penjelasan singkat 1 kalimat bahasa Indonesia hasil deteksi' },
+            lyricsAwal: { type: 'string', description: 'Teks lirik bagian AWAL' },
+            lyricsReff: { type: 'string', description: 'Teks lirik bagian REFF' },
+            lyricsAkhir: { type: 'string', description: 'Teks lirik bagian AKHIR' },
+            syncedLines: {
+              type: 'array',
+              description: 'Daftar baris lirik berurutan dengan waktu tampil dalam detik',
+              items: {
+                type: 'object',
+                properties: {
+                  timeSec: { type: 'number', description: 'Detik muncul baris lirik' },
+                  text: { type: 'string', description: 'Teks satu baris lirik' },
+                },
+                required: ['timeSec', 'text'],
+              },
+            },
+            notes: { type: 'string', description: 'Penjelasan singkat hasil analisis bahasa Indonesia' },
           },
           required: [
             'awalStart',
@@ -199,6 +300,7 @@ app.post('/api/ai/align-markers', async (req, res) => {
             'lyricsAwal',
             'lyricsReff',
             'lyricsAkhir',
+            'syncedLines',
             'notes',
           ],
         },
@@ -251,6 +353,21 @@ app.post('/api/ai/align-markers', async (req, res) => {
       durationSec
     );
 
+    const syncedLines: SyncedLineOutput[] = Array.isArray(parsed.syncedLines)
+      ? parsed.syncedLines
+          .filter(
+            (l): l is { timeSec?: unknown; text?: unknown } =>
+              Boolean(l) && typeof l === 'object'
+          )
+          .map((l) => ({
+            timeSec: clampNum(l.timeSec, 0, durationSec, 0),
+            text: typeof l.text === 'string' ? l.text.trim() : '',
+          }))
+          .filter((l) => l.text.length > 0)
+          .sort((a, b) => a.timeSec - b.timeSec)
+          .slice(0, 80)
+      : [];
+
     res.json({
       markers: {
         awal: awalStart,
@@ -265,7 +382,9 @@ app.post('/api/ai/align-markers', async (req, res) => {
         reff: typeof parsed.lyricsReff === 'string' ? parsed.lyricsReff.trim() : existingReff,
         akhir: typeof parsed.lyricsAkhir === 'string' ? parsed.lyricsAkhir.trim() : existingAkhir,
       },
+      syncedLines,
       notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : '',
+      sources: grounding.sources,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Terjadi kesalahan saat memanggil AI Google.';

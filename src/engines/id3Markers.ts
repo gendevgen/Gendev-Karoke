@@ -3,7 +3,7 @@
  * AWAL, REFF, AKHIR, crossfade, and fade-out markers directly inside exported MP3 HD files.
  */
 
-import { EmbeddedMarkerPayload } from '../types/karaoke';
+import { EmbeddedMarkerPayload, SyncedLyricLine, parseLrcToSyncedLines, serializeSyncedLinesToLrc } from '../types/karaoke';
 
 const MARKER_DESC = 'GENDEV_MARKERS';
 const textEncoder = new TextEncoder();
@@ -97,29 +97,49 @@ function makeUsltFrame(lyricsText: string): Uint8Array {
 }
 
 function formatUsltLyrics(markers: EmbeddedMarkerPayload): string {
-  const l = markers.lyrics;
-  if (!l) return '';
   const blocks: string[] = [];
-  if (l.awal.trim()) blocks.push(`[AWAL]\n${l.awal.trim()}`);
-  if (l.reff.trim()) blocks.push(`[REFF]\n${l.reff.trim()}`);
-  if (l.akhir.trim()) blocks.push(`[AKHIR]\n${l.akhir.trim()}`);
+  const l = markers.lyrics;
+  if (l) {
+    if (l.awal.trim()) blocks.push(`[AWAL]\n${l.awal.trim()}`);
+    if (l.reff.trim()) blocks.push(`[REFF]\n${l.reff.trim()}`);
+    if (l.akhir.trim()) blocks.push(`[AKHIR]\n${l.akhir.trim()}`);
+  }
+  const lrc = serializeSyncedLinesToLrc(markers.syncedLines);
+  if (lrc) {
+    blocks.push(`[LRC]\n${lrc}`);
+  }
   return blocks.join('\n\n');
 }
 
-function parseUsltSections(text: string): EmbeddedMarkerPayload['lyrics'] | undefined {
+function parseUsltSections(text: string): {
+  lyrics?: EmbeddedMarkerPayload['lyrics'];
+  syncedLines?: SyncedLyricLine[];
+} {
   const clean = text.trim();
-  if (!clean) return undefined;
-  const awalMatch = clean.match(/\[AWAL\]\s*([\s\S]*?)(?=\[(?:REFF|AKHIR)\]|$)/i);
-  const reffMatch = clean.match(/\[REFF\]\s*([\s\S]*?)(?=\[(?:AWAL|AKHIR)\]|$)/i);
-  const akhirMatch = clean.match(/\[AKHIR\]\s*([\s\S]*?)(?=\[(?:AWAL|REFF)\]|$)/i);
+  if (!clean) return {};
+  const lrcMatch = clean.match(/\[LRC\]\s*([\s\S]*?)$/i);
+  const syncedLines = lrcMatch?.[1] ? parseLrcToSyncedLines(lrcMatch[1]) : undefined;
+  const mainBody = lrcMatch ? clean.slice(0, lrcMatch.index).trim() : clean;
+
+  const awalMatch = mainBody.match(/\[AWAL\]\s*([\s\S]*?)(?=\[(?:REFF|AKHIR)\]|$)/i);
+  const reffMatch = mainBody.match(/\[REFF\]\s*([\s\S]*?)(?=\[(?:AWAL|AKHIR)\]|$)/i);
+  const akhirMatch = mainBody.match(/\[AKHIR\]\s*([\s\S]*?)(?=\[(?:AWAL|REFF)\]|$)/i);
+
   if (awalMatch || reffMatch || akhirMatch) {
     return {
-      awal: awalMatch?.[1]?.trim() ?? '',
-      reff: reffMatch?.[1]?.trim() ?? '',
-      akhir: akhirMatch?.[1]?.trim() ?? '',
+      lyrics: {
+        awal: awalMatch?.[1]?.trim() ?? '',
+        reff: reffMatch?.[1]?.trim() ?? '',
+        akhir: akhirMatch?.[1]?.trim() ?? '',
+      },
+      syncedLines: syncedLines && syncedLines.length > 0 ? syncedLines : undefined,
     };
   }
-  return { awal: clean, reff: '', akhir: '' };
+  const fallbackLines = parseLrcToSyncedLines(mainBody);
+  if (fallbackLines.length > 0) {
+    return { syncedLines: fallbackLines };
+  }
+  return { lyrics: mainBody ? { awal: mainBody, reff: '', akhir: '' } : undefined };
 }
 
 function concatBytes(chunks: Uint8Array[]): Uint8Array {
@@ -180,7 +200,12 @@ function decodeTextWithEncoding(encoding: number, bytes: Uint8Array): string {
 
 export function readEmbeddedMarkers(
   buffer: ArrayBuffer
-): { title?: string; markers?: EmbeddedMarkerPayload; lyrics?: EmbeddedMarkerPayload['lyrics'] } | null {
+): {
+  title?: string;
+  markers?: EmbeddedMarkerPayload;
+  lyrics?: EmbeddedMarkerPayload['lyrics'];
+  syncedLines?: SyncedLyricLine[];
+} | null {
   try {
     const bytes = new Uint8Array(buffer);
     if (bytes.length < 10) return null;
@@ -194,6 +219,7 @@ export function readEmbeddedMarkers(
     let title: string | undefined;
     let markers: EmbeddedMarkerPayload | undefined;
     let usltLyrics: EmbeddedMarkerPayload['lyrics'] | undefined;
+    let usltSyncedLines: SyncedLyricLine[] | undefined;
 
     while (offset + 10 <= limit) {
       const id = String.fromCharCode(
@@ -232,7 +258,9 @@ export function readEmbeddedMarkers(
         const decodedText = decodeTextWithEncoding(enc, rest.subarray(textStart))
           .replace(/\0+$/, '')
           .trim();
-        usltLyrics = parseUsltSections(decodedText);
+        const parsedUslt = parseUsltSections(decodedText);
+        usltLyrics = parsedUslt.lyrics;
+        usltSyncedLines = parsedUslt.syncedLines;
       } else if (id === 'TXXX' && payload.length > 2) {
         const enc = payload[0];
         const rest = payload.subarray(1);
@@ -277,13 +305,27 @@ export function readEmbeddedMarkers(
                     }
                   : undefined;
 
+              const parsedSynced = Array.isArray(parsed.syncedLines)
+                ? parsed.syncedLines
+                    .filter(
+                      (l): l is SyncedLyricLine =>
+                        Boolean(l) &&
+                        typeof l.timeSec === 'number' &&
+                        Number.isFinite(l.timeSec) &&
+                        typeof l.text === 'string' &&
+                        Boolean(l.text.trim())
+                    )
+                    .map((l) => ({ timeSec: Math.max(0, l.timeSec), text: l.text.trim() }))
+                    .sort((a, b) => a.timeSec - b.timeSec)
+                : undefined;
+
               const awalVal = Math.max(0, parsed.awal);
               const reffVal = Math.max(0, parsed.reff);
               const akhirVal = Math.max(0, parsed.akhir);
               const endVal =
                 typeof parsed.endSec === 'number' ? Math.max(1, parsed.endSec) : akhirVal + 8;
               markers = {
-                v: parsed.v === 2 ? 2 : 1,
+                v: parsed.v === 3 ? 3 : parsed.v === 2 ? 2 : 1,
                 title: typeof parsed.title === 'string' ? parsed.title : title || 'Lagu Karaoke',
                 awal: awalVal,
                 awalEnd:
@@ -306,6 +348,7 @@ export function readEmbeddedMarkers(
                     ? Math.max(1.0, Math.min(8.0, parsed.fadeOutSec))
                     : 3.5,
                 lyrics: parsedLyrics,
+                syncedLines: parsedSynced && parsedSynced.length > 0 ? parsedSynced : undefined,
               };
             }
           }
@@ -316,12 +359,16 @@ export function readEmbeddedMarkers(
     }
 
     const finalLyrics = markers?.lyrics ?? usltLyrics;
+    const finalSynced = markers?.syncedLines ?? usltSyncedLines;
     if (markers && !markers.lyrics && usltLyrics) {
       markers.lyrics = usltLyrics;
     }
+    if (markers && !markers.syncedLines && usltSyncedLines) {
+      markers.syncedLines = usltSyncedLines;
+    }
 
-    if (!title && !markers && !finalLyrics) return null;
-    return { title, markers, lyrics: finalLyrics };
+    if (!title && !markers && !finalLyrics && !finalSynced) return null;
+    return { title, markers, lyrics: finalLyrics, syncedLines: finalSynced };
   } catch {
     return null;
   }

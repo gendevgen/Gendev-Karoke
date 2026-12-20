@@ -5,13 +5,20 @@
  */
 
 import * as lame from '@breezystack/lamejs';
-import { EmbeddedMarkerPayload, KaraokeLyrics, KaraokeMarkers, clamp } from '../types/karaoke';
+import {
+  EmbeddedMarkerPayload,
+  KaraokeLyrics,
+  KaraokeMarkers,
+  SyncedLyricLine,
+  clamp,
+} from '../types/karaoke';
 import { writeId3v23Tag } from './id3Markers';
 
 export interface ExportMp3Options {
   title: string;
   markers: KaraokeMarkers;
   lyrics?: KaraokeLyrics;
+  syncedLines?: SyncedLyricLine[];
   crossfadeSec: number;
   fadeOutSec: number;
   trimFromAwal: boolean;
@@ -22,6 +29,7 @@ export interface ExportMp3Options {
 export interface ExportMp3Result {
   blob: Blob;
   adjustedMarkers: KaraokeMarkers;
+  adjustedSyncedLines?: SyncedLyricLine[];
   durationSec: number;
 }
 
@@ -148,8 +156,16 @@ export async function exportTrimmedMp3WithMarkers(
     endSec: adjEnd,
   };
 
+  const adjustedSyncedLines = options.syncedLines
+    ?.filter((l) => l.text.trim() && l.timeSec <= endSec + 0.5 && l.timeSec >= startSec - 0.5)
+    .map((l) => ({
+      timeSec: Math.round(clamp(l.timeSec - startSec, 0, durationSec) * 10) / 10,
+      text: l.text.trim(),
+    }))
+    .sort((a, b) => a.timeSec - b.timeSec);
+
   const payload: EmbeddedMarkerPayload = {
-    v: 2,
+    v: 3,
     title: options.title,
     awal: adjustedMarkers.awal,
     awalEnd: adjustedMarkers.awalEnd,
@@ -160,6 +176,7 @@ export async function exportTrimmedMp3WithMarkers(
     crossfadeSec: options.crossfadeSec,
     fadeOutSec: options.fadeOutSec,
     lyrics: options.lyrics,
+    syncedLines: adjustedSyncedLines && adjustedSyncedLines.length > 0 ? adjustedSyncedLines : undefined,
   };
 
   const id3Tag = writeId3v23Tag(options.title, payload);
@@ -170,5 +187,5 @@ export async function exportTrimmedMp3WithMarkers(
   const blob = new Blob(blobParts, { type: 'audio/mpeg' });
 
   options.onProgress?.(100);
-  return { blob, adjustedMarkers, durationSec };
+  return { blob, adjustedMarkers, adjustedSyncedLines, durationSec };
 }

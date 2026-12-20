@@ -16,8 +16,18 @@ export interface KaraokeLyrics {
   akhir: string;
 }
 
+export interface SyncedLyricLine {
+  timeSec: number;
+  text: string;
+}
+
+export interface GroundingSource {
+  url: string;
+  title?: string;
+}
+
 export interface EmbeddedMarkerPayload {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   title: string;
   awal: number;
   awalEnd?: number;
@@ -28,6 +38,7 @@ export interface EmbeddedMarkerPayload {
   crossfadeSec: number;
   fadeOutSec: number;
   lyrics?: KaraokeLyrics;
+  syncedLines?: SyncedLyricLine[];
 }
 
 export interface KaraokeTrack {
@@ -41,6 +52,7 @@ export interface KaraokeTrack {
   crossfadeSec: number; // 0.4 - 3.5s equal-power crossfade
   fadeOutSec: number; // 1.0 - 8.0s smooth ending fade-out
   lyrics?: KaraokeLyrics;
+  syncedLines?: SyncedLyricLine[];
   hasEmbeddedMarkers?: boolean;
   isExportedMp3?: boolean;
   createdAt: number;
@@ -259,4 +271,53 @@ export function createEmptyLyrics(): KaraokeLyrics {
 export function hasAnyLyrics(lyrics?: KaraokeLyrics): boolean {
   if (!lyrics) return false;
   return Boolean(lyrics.awal.trim() || lyrics.reff.trim() || lyrics.akhir.trim());
+}
+
+export function formatLrcTime(sec: number): string {
+  const safe = Math.max(0, sec);
+  const m = Math.floor(safe / 60);
+  const s = Math.floor(safe % 60);
+  const cs = Math.floor((safe - Math.floor(safe)) * 100);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+export function serializeSyncedLinesToLrc(lines?: SyncedLyricLine[]): string {
+  if (!lines || lines.length === 0) return '';
+  return lines
+    .filter((l) => l.text.trim())
+    .sort((a, b) => a.timeSec - b.timeSec)
+    .map((l) => `[${formatLrcTime(l.timeSec)}]${l.text.trim()}`)
+    .join('\n');
+}
+
+export function parseLrcToSyncedLines(raw: string): SyncedLyricLine[] {
+  const out: SyncedLyricLine[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const m = line.trim().match(/^\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]\s*(.+)$/);
+    if (!m) continue;
+    const min = Number(m[1]);
+    const sec = Number(m[2]);
+    const fracRaw = m[3] ? Number(`0.${m[3]}`) : 0;
+    const text = m[4].trim();
+    if (Number.isFinite(min) && Number.isFinite(sec) && text) {
+      out.push({ timeSec: roundTenth(min * 60 + sec + fracRaw), text });
+    }
+  }
+  return out.sort((a, b) => a.timeSec - b.timeSec);
+}
+
+export function getActiveLyricLineIndex(
+  lines: SyncedLyricLine[] | undefined,
+  currentTime: number
+): number {
+  if (!lines || lines.length === 0) return -1;
+  let idx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (currentTime >= lines[i].timeSec - 0.15) {
+      idx = i;
+    } else {
+      break;
+    }
+  }
+  return idx;
 }

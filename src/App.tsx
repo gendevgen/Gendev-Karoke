@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
+  ExternalLink,
   Film,
   Loader2,
   Maximize2,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  GroundingSource,
   KaraokeEngineSnapshot,
   KaraokeLyrics,
   KaraokeMarkers,
@@ -31,10 +33,13 @@ import {
   createEmptyLyrics,
   formatFileSize,
   formatTime,
+  getActiveLyricLineIndex,
   hasAnyLyrics,
   normalizeMarkers,
+  parseLrcToSyncedLines,
   parseTime,
   sanitizeFileName,
+  serializeSyncedLinesToLrc,
   suggestDefaultMarkers,
 } from './types/karaoke';
 import { karaokeEngine } from './engines/karaokeEngine';
@@ -49,7 +54,10 @@ import {
 } from './engines/karaokeStorage';
 import { WaveformTimeline } from './components/WaveformTimeline';
 import { HomePlayerView } from './components/HomePlayerView';
-import { generateDemoWorshipMp3 } from './engines/demoSampleGenerator';
+import {
+  generateDemoKaraokeVideo,
+  generateDemoWorshipMp3,
+} from './engines/demoSampleGenerator';
 import { alignMarkersAndLyricsWithAI } from './engines/aiAligner';
 
 type AppMenu = 'home' | 'tools';
@@ -69,8 +77,13 @@ export function App() {
   const [converting, setConverting] = useState(false);
   const [convertPct, setConvertPct] = useState(0);
   const [demoBusy, setDemoBusy] = useState(false);
+  const [videoDemoBusy, setVideoDemoBusy] = useState(false);
+  const [videoDemoPct, setVideoDemoPct] = useState(0);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiStatus, setAiStatus] = useState('');
+  const [useSearchGrounding, setUseSearchGrounding] = useState(true);
+  const [aiSources, setAiSources] = useState<GroundingSource[]>([]);
+  const [lrcDraft, setLrcDraft] = useState('');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [showVideoLyrics, setShowVideoLyrics] = useState(true);
@@ -155,6 +168,8 @@ export function App() {
   useEffect(() => {
     if (!activeTrack) return;
     setExportTitle(activeTrack.title);
+    setLrcDraft(serializeSyncedLinesToLrc(activeTrack.syncedLines));
+    setAiSources([]);
     syncDraftsFromMarkers(normalizeMarkers(activeTrack.markers, activeTrack.duration));
     karaokeEngine.syncSettings(
       activeTrack.markers,
@@ -325,6 +340,7 @@ export function App() {
         : suggestDefaultMarkers(duration);
 
       const restoredLyrics = embedded?.markers?.lyrics ?? embedded?.lyrics ?? createEmptyLyrics();
+      const restoredSynced = embedded?.markers?.syncedLines ?? embedded?.syncedLines;
       const newTrack: KaraokeTrack = {
         id: tempId,
         title: baseTitle,
@@ -336,6 +352,7 @@ export function App() {
         crossfadeSec: embedded?.markers?.crossfadeSec ?? 1.2,
         fadeOutSec: embedded?.markers?.fadeOutSec ?? 3.5,
         lyrics: restoredLyrics,
+        syncedLines: restoredSynced,
         hasEmbeddedMarkers: Boolean(embedded?.markers),
         isExportedMp3: Boolean(embedded?.markers),
         createdAt: Date.now(),
@@ -388,6 +405,7 @@ export function App() {
         title: finalTitle,
         markers: activeTrack.markers,
         lyrics: activeTrack.lyrics,
+        syncedLines: activeTrack.syncedLines,
         crossfadeSec: activeTrack.crossfadeSec,
         fadeOutSec: activeTrack.fadeOutSec,
         trimFromAwal,
@@ -423,6 +441,7 @@ export function App() {
           crossfadeSec: activeTrack.crossfadeSec,
           fadeOutSec: activeTrack.fadeOutSec,
           lyrics: activeTrack.lyrics,
+          syncedLines: result.adjustedSyncedLines,
           hasEmbeddedMarkers: true,
           isExportedMp3: true,
           createdAt: Date.now(),
@@ -532,6 +551,29 @@ export function App() {
     }
   };
 
+  const handleCreateVideoDemo = async () => {
+    setVideoDemoBusy(true);
+    setVideoDemoPct(0);
+    setNotice(null);
+    try {
+      const videoFile = await generateDemoKaraokeVideo(setVideoDemoPct);
+      await handleImportFile(videoFile);
+      setActiveMenu('tools');
+      setNotice({
+        kind: 'ok',
+        text: 'Video karaoke demo (lirik terbakar di layar) siap! Klik "Sesuaikan dengan AI Google" untuk menguji Smart Frame Scan + Energi Musik + LRC otomatis.',
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Gagal membuat video karaoke demo.',
+      });
+    } finally {
+      setVideoDemoBusy(false);
+      setVideoDemoPct(0);
+    }
+  };
+
   const handleAiAlign = async () => {
     const buffer = karaokeEngine.getAudioBuffer();
     if (!activeTrack || !buffer) {
@@ -552,6 +594,7 @@ export function App() {
         buffer,
         videoUrl: activeTrack.sourceType === 'video' ? videoUrl : null,
         existingLyrics: activeTrack.lyrics,
+        useSearchGrounding,
         onStatus: setAiStatus,
       });
 
@@ -561,16 +604,25 @@ export function App() {
         reff: result.lyrics.reff || activeTrack.lyrics?.reff || '',
         akhir: result.lyrics.akhir || activeTrack.lyrics?.akhir || '',
       };
+      const nextSynced =
+        result.syncedLines.length > 0 ? result.syncedLines : activeTrack.syncedLines;
 
       syncDraftsFromMarkers(normalized);
+      setLrcDraft(serializeSyncedLinesToLrc(nextSynced));
+      setAiSources(result.sources);
       updateTrackFields(activeTrack.id, {
         markers: normalized,
         lyrics: nextLyrics,
+        syncedLines: nextSynced,
       });
 
+      const scanInfo =
+        result.scannedFrameCount > 0 ? ` (${result.scannedFrameCount} frame lirik dipindai)` : '';
+      const lrcInfo =
+        result.syncedLines.length > 0 ? ` · ${result.syncedLines.length} baris LRC` : '';
       setNotice({
         kind: 'ok',
-        text: `AI Google selesai menyelaraskan! AWAL ${formatTime(normalized.awal)}–${formatTime(normalized.awalEnd)} · REFF ${formatTime(normalized.reff)}–${formatTime(normalized.reffEnd)} · AKHIR ${formatTime(normalized.akhir)}–${formatTime(normalized.endSec)}.${result.notes ? ` ${result.notes}` : ''}`,
+        text: `AI Google selesai${scanInfo}${lrcInfo}! AWAL ${formatTime(normalized.awal)}–${formatTime(normalized.awalEnd)} · REFF ${formatTime(normalized.reff)}–${formatTime(normalized.reffEnd)} · AKHIR ${formatTime(normalized.akhir)}–${formatTime(normalized.endSec)}.${result.notes ? ` ${result.notes}` : ''}`,
       });
     } catch (err) {
       setNotice({
@@ -585,10 +637,13 @@ export function App() {
 
   const displayedMarker: MarkerKey | null =
     (snap.isCrossfading && snap.crossfadeTarget) || snap.activeMarker;
-  const activeLyricText = displayedMarker
-    ? activeTrack?.lyrics?.[displayedMarker]?.trim() ?? ''
-    : '';
-  const trackHasLyrics = hasAnyLyrics(activeTrack?.lyrics);
+  const activeSyncedIdx = getActiveLyricLineIndex(activeTrack?.syncedLines, snap.currentTime);
+  const activeSyncedText =
+    activeSyncedIdx >= 0 ? activeTrack?.syncedLines?.[activeSyncedIdx]?.text ?? '' : '';
+  const activeLyricText =
+    activeSyncedText || (displayedMarker ? activeTrack?.lyrics?.[displayedMarker]?.trim() ?? '' : '');
+  const trackHasLyrics =
+    hasAnyLyrics(activeTrack?.lyrics) || Boolean(activeTrack?.syncedLines?.length);
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -830,7 +885,7 @@ export function App() {
                   </p>
                 </div>
 
-                <div className="pt-2">
+                <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={triggerFilePicker}
@@ -839,10 +894,32 @@ export function App() {
                     <Upload className="w-4 h-4" />
                     Pilih Video MP4 atau MP3
                   </button>
+                  <button
+                    type="button"
+                    disabled={videoDemoBusy}
+                    onClick={() => void handleCreateVideoDemo()}
+                    className="h-12 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold text-white inline-flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    {videoDemoBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Film className="w-4 h-4" />
+                    )}
+                    {videoDemoBusy ? `Membuat Video ${videoDemoPct}%…` : 'Uji Video Karaoke Demo'}
+                  </button>
                 </div>
 
                 <p className="text-xs text-slate-500">
-                  Mendukung drag-and-drop file MP4, WebM, MOV, MP3, WAV, M4A. File MP3 hasil export akan otomatis memulihkan ke-3 penanda saat dibuka kembali.
+                  Mendukung drag-and-drop file MP4, WebM, MOV, MP3, WAV, M4A. Cari pengiring karaoke rohani bebas di{' '}
+                  <a
+                    href="https://www.youtube.com/results?search_query=karaoke+lagu+rohani+indonesia+minus+one"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-violet-300 hover:text-violet-200 underline underline-offset-2"
+                  >
+                    YouTube Karaoke Rohani
+                  </a>
+                  .
                 </p>
               </div>
             </div>
@@ -1116,20 +1193,63 @@ export function App() {
                       Sesuaikan batas mulai &amp; akhir untuk AWAL, REFF, dan AKHIR agar lirik berganti tepat sesuai lagu, atau pakai AI Google di bawah.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!snap.loaded || aiBusy}
-                    onClick={() => void handleAiAlign()}
-                    className="h-9 px-3.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
-                  >
-                    {aiBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="w-3.5 h-3.5" />
-                    )}
-                    {aiBusy ? aiStatus || 'Menganalisis…' : 'Sesuaikan dengan AI Google'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={useSearchGrounding}
+                        onChange={(e) => setUseSearchGrounding(e.target.checked)}
+                        className="accent-violet-500 w-3.5 h-3.5 cursor-pointer"
+                      />
+                      Validasi Google Search
+                    </label>
+                    <button
+                      type="button"
+                      disabled={!snap.loaded || aiBusy}
+                      onClick={() => void handleAiAlign()}
+                      className="h-9 px-3.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      {aiBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      {aiBusy ? aiStatus || 'Menganalisis…' : 'Sesuaikan dengan AI Google'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={videoDemoBusy || aiBusy}
+                      onClick={() => void handleCreateVideoDemo()}
+                      title="Buat video karaoke demo singkat dengan lirik di layar untuk menguji Smart Frame Scan"
+                      className="h-9 px-3 rounded-lg bg-[#171B26] hover:bg-white/[0.1] border border-white/[0.12] text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                    >
+                      {videoDemoBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Film className="w-3.5 h-3.5 text-emerald-400" />
+                      )}
+                      {videoDemoBusy ? `Video ${videoDemoPct}%` : 'Video Demo'}
+                    </button>
+                  </div>
                 </div>
+
+                {aiSources.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 border-t border-white/[0.06] pt-2">
+                    <span className="font-semibold text-slate-300">Referensi Google Search:</span>
+                    {aiSources.map((src) => (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-violet-300 hover:text-violet-200 underline underline-offset-2 truncate max-w-[220px]"
+                      >
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{src.title || src.url}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
 
                 {/* 3 Range Cards: AWAL (Mulai-Akhir), REFF (Mulai-Akhir), AKHIR (Mulai-Akhir) */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1293,6 +1413,35 @@ export function App() {
                       </label>
                     );
                   })}
+                </div>
+
+                {/* Compact Per-Line Time-Synced LRC Lyrics Editor */}
+                <div className="pt-3 border-t border-white/[0.06] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-200">
+                      Lirik Per Baris Tersinkronisasi (Format LRC)
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {activeTrack.syncedLines?.length ?? 0} baris aktif
+                    </span>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={lrcDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setLrcDraft(raw);
+                      const parsed = parseLrcToSyncedLines(raw);
+                      updateTrackFields(activeTrack.id, {
+                        syncedLines: parsed.length > 0 ? parsed : undefined,
+                      });
+                    }}
+                    placeholder={'[00:02.00]Baris pertama lirik…\n[00:12.00]Baris masuk reff…'}
+                    className="w-full rounded-lg bg-[#0B0D12] border border-white/[0.12] px-3 py-2 font-mono text-[11px] text-emerald-100 placeholder:text-slate-600 focus:outline-none focus:border-violet-400 resize-y leading-relaxed"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    Otomatis terisi dari Smart Frame Scan AI Google, ikut tertanam ke MP3 HD, dan disorot baris demi baris di layar Home.
+                  </p>
                 </div>
               </div>
 

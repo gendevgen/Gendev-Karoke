@@ -20,6 +20,7 @@ import {
   MARKER_META,
   MarkerKey,
   formatTime,
+  getActiveLyricLineIndex,
   hasAnyLyrics,
 } from '../types/karaoke';
 import { WaveformTimeline } from './WaveformTimeline';
@@ -90,6 +91,11 @@ export function HomePlayerView({
   const activeLyricText = displayedMarker
     ? activeTrack?.lyrics?.[displayedMarker]?.trim() ?? ''
     : '';
+  const syncedLines = activeTrack?.syncedLines ?? [];
+  const hasSyncedLines = syncedLines.length > 0;
+  const activeLineIdx = hasSyncedLines
+    ? getActiveLyricLineIndex(syncedLines, snap.currentTime)
+    : -1;
   const nextLyricText =
     nextMarkerKey && activeTrack?.lyrics?.[nextMarkerKey]?.trim()
       ? activeTrack.lyrics[nextMarkerKey].trim()
@@ -560,6 +566,46 @@ export function HomePlayerView({
             <p className="text-xs text-slate-500 max-w-xs leading-relaxed">
               Pilih lagu MP3 dari Playlist untuk menampilkan lirik yang tertanam di dalamnya secara otomatis.
             </p>
+          ) : hasSyncedLines ? (
+            <div className="w-full space-y-2.5 my-auto">
+              {displayedMarker && (
+                <div
+                  className={`text-[11px] font-bold uppercase tracking-widest mb-2 ${MARKER_META[displayedMarker].textColor}`}
+                >
+                  {MARKER_META[displayedMarker].label} · Lirik Tersinkronisasi
+                </div>
+              )}
+              {syncedLines.map((line, i) => {
+                const isActiveLine = i === activeLineIdx;
+                const isPast = activeLineIdx >= 0 && i < activeLineIdx;
+                const distance = activeLineIdx >= 0 ? Math.abs(i - activeLineIdx) : 99;
+                if (syncedLines.length > 7 && activeLineIdx >= 0 && distance > 3) {
+                  return null;
+                }
+                return (
+                  <button
+                    key={`${line.timeSec}-${i}`}
+                    type="button"
+                    onClick={() => onSeek(line.timeSec)}
+                    title={`Loncat ke ${formatTime(line.timeSec)}`}
+                    className={`w-full block text-center transition-all duration-200 cursor-pointer rounded-lg px-2 py-1 ${
+                      isActiveLine
+                        ? 'text-[clamp(1.2rem,2.1vw,1.85rem)] font-extrabold text-white bg-white/[0.06]'
+                        : isPast
+                          ? 'text-sm sm:text-base font-medium text-slate-500 hover:text-slate-300'
+                          : 'text-sm sm:text-base font-semibold text-slate-300/80 hover:text-white'
+                    }`}
+                  >
+                    <span className="leading-snug">{line.text}</span>
+                    {isActiveLine && (
+                      <span className="block font-mono text-[10px] text-violet-300/90 mt-0.5 tabular-nums">
+                        {formatTime(line.timeSec)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           ) : !displayedMarker ? (
             <div className="space-y-2 max-w-xs">
               <div className="text-sm font-semibold text-slate-300">
