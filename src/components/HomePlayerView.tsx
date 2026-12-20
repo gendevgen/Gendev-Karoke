@@ -72,13 +72,24 @@ export function HomePlayerView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const lyricsStageRef = useRef<HTMLDivElement | null>(null);
 
-  const displayedMarker: MarkerKey =
-    (snap.isCrossfading && snap.crossfadeTarget) || snap.activeMarker || 'awal';
+  const displayedMarker: MarkerKey | null =
+    (snap.isCrossfading && snap.crossfadeTarget) || snap.activeMarker;
 
-  const nextMarkerKey: MarkerKey | null =
-    displayedMarker === 'awal' ? 'reff' : displayedMarker === 'reff' ? 'akhir' : null;
+  const nextMarkerKey: MarkerKey | null = (() => {
+    if (!activeTrack) return null;
+    if (displayedMarker === 'awal') return 'reff';
+    if (displayedMarker === 'reff') return 'akhir';
+    if (displayedMarker === 'akhir') return null;
+    const t = snap.currentTime;
+    if (t < activeTrack.markers.awal) return 'awal';
+    if (t < activeTrack.markers.reff) return 'reff';
+    if (t < activeTrack.markers.akhir) return 'akhir';
+    return null;
+  })();
 
-  const activeLyricText = activeTrack?.lyrics?.[displayedMarker]?.trim() ?? '';
+  const activeLyricText = displayedMarker
+    ? activeTrack?.lyrics?.[displayedMarker]?.trim() ?? ''
+    : '';
   const nextLyricText =
     nextMarkerKey && activeTrack?.lyrics?.[nextMarkerKey]?.trim()
       ? activeTrack.lyrics[nextMarkerKey].trim()
@@ -316,10 +327,12 @@ export function HomePlayerView({
                       <span className="text-violet-300">
                         Pindah halus ke {snap.crossfadeTarget ? MARKER_META[snap.crossfadeTarget].label : 'posisi baru'}…
                       </span>
-                    ) : (
+                    ) : displayedMarker ? (
                       <span className={MARKER_META[displayedMarker].textColor}>
                         {MARKER_META[displayedMarker].label}
                       </span>
+                    ) : (
+                      <span className="text-slate-400">Intro / Jeda Musik</span>
                     )}
                   </div>
                   <h1 className="mt-0.5 text-[clamp(1.1rem,1.8vw,1.55rem)] font-bold text-white truncate">
@@ -434,9 +447,19 @@ export function HomePlayerView({
                     <span className="text-[clamp(1.05rem,1.9vw,1.6rem)] font-extrabold tracking-wide leading-none">
                       {meta.label}
                     </span>
-                    <span className="font-mono text-[11px] sm:text-xs xl:text-sm font-semibold tabular-nums opacity-90 whitespace-nowrap">
-                      {formatTime(activeTrack.markers[key])}
-                      <span className="hidden sm:inline"> · [{meta.shortcut}]</span>
+                    <span className="font-mono text-[10px] sm:text-xs xl:text-[13px] font-semibold tabular-nums opacity-90 whitespace-nowrap">
+                      <span className="sm:hidden">{formatTime(activeTrack.markers[key])}</span>
+                      <span className="hidden sm:inline">
+                        {formatTime(activeTrack.markers[key])}–
+                        {formatTime(
+                          key === 'awal'
+                            ? activeTrack.markers.awalEnd
+                            : key === 'reff'
+                              ? activeTrack.markers.reffEnd
+                              : activeTrack.markers.endSec
+                        )}{' '}
+                        · [{meta.shortcut}]
+                      </span>
                     </span>
                     <span className="text-[10px] opacity-75 hidden xl:block truncate max-w-full">
                       {isTarget ? 'Pindah halus…' : meta.shortHint}
@@ -454,6 +477,7 @@ export function HomePlayerView({
                 currentTime={snap.currentTime}
                 markers={activeTrack.markers}
                 activeMarker={snap.activeMarker}
+                editable={false}
                 onSeek={onSeek}
                 onChangeMarker={() => {
                   // Editing marker pins lives safely in Tools
@@ -510,10 +534,12 @@ export function HomePlayerView({
           <div className="flex items-center gap-2 min-w-0">
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: MARKER_META[displayedMarker].hex }}
+              style={{
+                backgroundColor: displayedMarker ? MARKER_META[displayedMarker].hex : '#64748b',
+              }}
             />
             <span className="text-sm font-semibold text-white truncate">
-              Lirik · {activeTrack ? MARKER_META[displayedMarker].label : 'Siaga'}
+              Lirik · {activeTrack ? (displayedMarker ? MARKER_META[displayedMarker].label : 'Jeda Musik') : 'Siaga'}
             </span>
           </div>
 
@@ -534,12 +560,28 @@ export function HomePlayerView({
             <p className="text-xs text-slate-500 max-w-xs leading-relaxed">
               Pilih lagu MP3 dari Playlist untuk menampilkan lirik yang tertanam di dalamnya secara otomatis.
             </p>
+          ) : !displayedMarker ? (
+            <div className="space-y-2 max-w-xs">
+              <div className="text-sm font-semibold text-slate-300">
+                Intro / Jeda Musik
+              </div>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Menunggu waktu masuk bagian berikutnya sesuai penanda menit:detik lagu.
+              </p>
+            </div>
           ) : activeLyricText ? (
             <div className="space-y-3 xl:space-y-4 w-full">
               <div
                 className={`text-xs font-bold uppercase tracking-widest ${MARKER_META[displayedMarker].textColor}`}
               >
-                {MARKER_META[displayedMarker].label}
+                {MARKER_META[displayedMarker].label} · {formatTime(activeTrack.markers[displayedMarker])}–
+                {formatTime(
+                  displayedMarker === 'awal'
+                    ? activeTrack.markers.awalEnd
+                    : displayedMarker === 'reff'
+                      ? activeTrack.markers.reffEnd
+                      : activeTrack.markers.endSec
+                )}
               </div>
               <p className="text-[clamp(1.2rem,2vw,1.85rem)] font-bold text-white leading-snug whitespace-pre-line break-words">
                 {activeLyricText}

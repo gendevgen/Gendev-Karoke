@@ -1,10 +1,13 @@
 export type MarkerKey = 'awal' | 'reff' | 'akhir';
+export type MarkerBoundKey = 'awal' | 'awalEnd' | 'reff' | 'reffEnd' | 'akhir' | 'endSec';
 
 export interface KaraokeMarkers {
-  awal: number; // detik (start of Awal)
-  reff: number; // detik (start of Reff)
-  akhir: number; // detik (start of Akhir / Ending)
-  endSec: number; // detik (final end / fade-out endpoint)
+  awal: number; // detik (batas mulai AWAL)
+  awalEnd: number; // detik (batas akhir AWAL)
+  reff: number; // detik (batas mulai REFF)
+  reffEnd: number; // detik (batas akhir REFF)
+  akhir: number; // detik (batas mulai AKHIR)
+  endSec: number; // detik (batas akhir AKHIR / titik selesai & fade-out MP3)
 }
 
 export interface KaraokeLyrics {
@@ -14,10 +17,12 @@ export interface KaraokeLyrics {
 }
 
 export interface EmbeddedMarkerPayload {
-  v: 1;
+  v: 1 | 2;
   title: string;
   awal: number;
+  awalEnd?: number;
   reff: number;
+  reffEnd?: number;
   akhir: number;
   endSec: number;
   crossfadeSec: number;
@@ -58,6 +63,15 @@ export interface KaraokeEngineSnapshot {
   peaks: number[]; // normalized 0..1 waveform bars
 }
 
+export const MARKER_RANGE_KEYS: Record<
+  MarkerKey,
+  { start: MarkerBoundKey; end: MarkerBoundKey }
+> = {
+  awal: { start: 'awal', end: 'awalEnd' },
+  reff: { start: 'reff', end: 'reffEnd' },
+  akhir: { start: 'akhir', end: 'endSec' },
+};
+
 export const MARKER_META: Record<
   MarkerKey,
   {
@@ -65,9 +79,11 @@ export const MARKER_META: Record<
     shortHint: string;
     shortcut: string;
     hex: string;
+    tintBg: string;
     btnActive: string;
     btnIdle: string;
     textColor: string;
+    borderSoft: string;
   }
 > = {
   awal: {
@@ -75,32 +91,42 @@ export const MARKER_META: Record<
     shortHint: 'Intro / Bait awal',
     shortcut: '1',
     hex: '#10B981',
+    tintBg: 'rgba(16, 185, 129, 0.16)',
     btnActive: 'bg-emerald-500 border-emerald-300 text-[#07110C] shadow-[0_0_28px_rgba(16,185,129,0.42)]',
     btnIdle: 'bg-[#12151E] border-emerald-500/40 text-emerald-100 hover:bg-emerald-500/18 hover:border-emerald-400',
     textColor: 'text-emerald-300',
+    borderSoft: 'border-emerald-500/35',
   },
   reff: {
     label: 'REFF',
     shortHint: 'Ulangi bagian puncak',
     shortcut: '2',
     hex: '#8B5CF6',
+    tintBg: 'rgba(139, 92, 246, 0.18)',
     btnActive: 'bg-violet-500 border-violet-300 text-white shadow-[0_0_28px_rgba(139,92,246,0.48)]',
     btnIdle: 'bg-[#12151E] border-violet-500/45 text-violet-100 hover:bg-violet-500/20 hover:border-violet-400',
     textColor: 'text-violet-300',
+    borderSoft: 'border-violet-500/35',
   },
   akhir: {
     label: 'AKHIR',
     shortHint: 'Menuju penutup halus',
     shortcut: '3',
     hex: '#F43F5E',
+    tintBg: 'rgba(244, 63, 94, 0.16)',
     btnActive: 'bg-rose-500 border-rose-300 text-white shadow-[0_0_28px_rgba(244,63,94,0.42)]',
     btnIdle: 'bg-[#12151E] border-rose-500/40 text-rose-100 hover:bg-rose-500/18 hover:border-rose-400',
     textColor: 'text-rose-300',
+    borderSoft: 'border-rose-500/35',
   },
 };
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
+}
+
+export function roundTenth(val: number): number {
+  return Math.round(val * 10) / 10;
 }
 
 export function formatTime(sec?: number): string {
@@ -145,12 +171,76 @@ export function formatFileSize(bytes?: number): string {
 
 export function suggestDefaultMarkers(duration: number): KaraokeMarkers {
   const dur = Math.max(1, duration);
+  const reff = roundTenth(dur * 0.34);
+  const akhir = roundTenth(dur * 0.84);
   return {
     awal: 0,
-    reff: Math.round(dur * 0.34 * 10) / 10,
-    akhir: Math.round(dur * 0.84 * 10) / 10,
-    endSec: Math.round(dur * 10) / 10,
+    awalEnd: reff,
+    reff,
+    reffEnd: akhir,
+    akhir,
+    endSec: roundTenth(dur),
   };
+}
+
+/**
+ * Normalizes partial / legacy v1 markers into full 6-boundary ranges
+ * (awal..awalEnd, reff..reffEnd, akhir..endSec) safely clamped to duration.
+ */
+export function normalizeMarkers(
+  raw: Partial<KaraokeMarkers> | undefined,
+  duration: number
+): KaraokeMarkers {
+  const dur = Math.max(1, duration);
+  const def = suggestDefaultMarkers(dur);
+
+  const awal = roundTenth(clamp(typeof raw?.awal === 'number' ? raw.awal : def.awal, 0, Math.max(0, dur - 0.5)));
+  const reff = roundTenth(clamp(typeof raw?.reff === 'number' ? raw.reff : def.reff, 0, Math.max(0, dur - 0.5)));
+  const akhir = roundTenth(clamp(typeof raw?.akhir === 'number' ? raw.akhir : def.akhir, 0, Math.max(0, dur - 0.2)));
+  const endSec = roundTenth(
+    clamp(
+      typeof raw?.endSec === 'number' ? raw.endSec : def.endSec,
+      Math.min(dur, Math.max(0.5, akhir + 0.2)),
+      dur
+    )
+  );
+
+  const awalEndRaw = typeof raw?.awalEnd === 'number' ? raw.awalEnd : reff;
+  const reffEndRaw = typeof raw?.reffEnd === 'number' ? raw.reffEnd : akhir;
+
+  const awalEnd = roundTenth(clamp(awalEndRaw, awal, dur));
+  const reffEnd = roundTenth(clamp(reffEndRaw, reff, dur));
+
+  return { awal, awalEnd, reff, reffEnd, akhir, endSec };
+}
+
+/**
+ * Detects which lyrics section matches the exact playback second.
+ * Returns null if playback sits inside an unmarked instrumental intro/interlude gap.
+ */
+export function detectSectionForTime(
+  timeSec: number,
+  rawMarkers: Partial<KaraokeMarkers>,
+  duration: number
+): MarkerKey | null {
+  const m = normalizeMarkers(rawMarkers, Math.max(1, duration || rawMarkers.endSec || 1));
+  const eps = 0.12;
+
+  if (m.akhir > 0 && timeSec >= m.akhir - eps && timeSec <= m.endSec + eps) {
+    return 'akhir';
+  }
+  if (m.reffEnd > m.reff && timeSec >= m.reff - eps && timeSec <= m.reffEnd + eps) {
+    return 'reff';
+  }
+  if (m.awalEnd > m.awal && timeSec >= m.awal - eps && timeSec <= m.awalEnd + eps) {
+    return 'awal';
+  }
+  // If user configured equal start/end (instant jump marker), fallback to chronological threshold
+  if (m.akhir > 0 && timeSec >= m.akhir - eps) return 'akhir';
+  if (m.reff > 0 && timeSec >= m.reff - eps && m.reffEnd <= m.reff) return 'reff';
+  if (timeSec >= m.awal - eps && m.awalEnd <= m.awal) return 'awal';
+
+  return null;
 }
 
 export function sanitizeFileName(title: string): string {
@@ -170,4 +260,3 @@ export function hasAnyLyrics(lyrics?: KaraokeLyrics): boolean {
   if (!lyrics) return false;
   return Boolean(lyrics.awal.trim() || lyrics.reff.trim() || lyrics.akhir.trim());
 }
-

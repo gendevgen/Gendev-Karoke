@@ -10,7 +10,13 @@
  * - Zero auto-looping: plays straight through to the end unless the operator clicks a marker.
  */
 
-import { KaraokeEngineSnapshot, KaraokeMarkers, MarkerKey, clamp } from '../types/karaoke';
+import {
+  KaraokeEngineSnapshot,
+  KaraokeMarkers,
+  MarkerKey,
+  clamp,
+  detectSectionForTime,
+} from '../types/karaoke';
 
 interface ActiveDeck {
   src: AudioBufferSourceNode;
@@ -88,7 +94,14 @@ export class KaraokeEngine {
   private volume = 0.92;
   private crossfadeSec = 1.2;
   private fadeOutSec = 3.5;
-  private markers: KaraokeMarkers = { awal: 0, reff: 0, akhir: 0, endSec: 0 };
+  private markers: KaraokeMarkers = {
+    awal: 0,
+    awalEnd: 0,
+    reff: 0,
+    reffEnd: 0,
+    akhir: 0,
+    endSec: 0,
+  };
 
   private isCrossfading = false;
   private crossfadeTarget: MarkerKey | null = null;
@@ -187,9 +200,7 @@ export class KaraokeEngine {
 
   private detectActiveMarker(timeSec: number): MarkerKey | null {
     if (!this.audioBuffer) return null;
-    if (this.markers.akhir > 0 && timeSec >= this.markers.akhir - 0.15) return 'akhir';
-    if (this.markers.reff > 0 && timeSec >= this.markers.reff - 0.15) return 'reff';
-    return 'awal';
+    return detectSectionForTime(timeSec, this.markers, this.audioBuffer.duration);
   }
 
   public getSnapshot(): KaraokeEngineSnapshot {

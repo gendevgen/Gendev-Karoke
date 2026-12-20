@@ -3,11 +3,13 @@ import {
   Check,
   Download,
   Film,
+  Loader2,
   Maximize2,
   Music,
   Pause,
   Play,
   Save,
+  Sparkles,
   Square,
   Subtitles,
   Trash2,
@@ -19,14 +21,18 @@ import {
 import {
   KaraokeEngineSnapshot,
   KaraokeLyrics,
+  KaraokeMarkers,
   KaraokeTrack,
   MARKER_META,
+  MARKER_RANGE_KEYS,
+  MarkerBoundKey,
   MarkerKey,
   clamp,
   createEmptyLyrics,
   formatFileSize,
   formatTime,
   hasAnyLyrics,
+  normalizeMarkers,
   parseTime,
   sanitizeFileName,
   suggestDefaultMarkers,
@@ -44,6 +50,7 @@ import {
 import { WaveformTimeline } from './components/WaveformTimeline';
 import { HomePlayerView } from './components/HomePlayerView';
 import { generateDemoWorshipMp3 } from './engines/demoSampleGenerator';
+import { alignMarkersAndLyricsWithAI } from './engines/aiAligner';
 
 type AppMenu = 'home' | 'tools';
 
@@ -62,16 +69,31 @@ export function App() {
   const [converting, setConverting] = useState(false);
   const [convertPct, setConvertPct] = useState(0);
   const [demoBusy, setDemoBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiStatus, setAiStatus] = useState('');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [showVideoLyrics, setShowVideoLyrics] = useState(true);
 
-  const [timeDrafts, setTimeDrafts] = useState<Record<MarkerKey | 'endSec', string>>({
+  const [timeDrafts, setTimeDrafts] = useState<Record<MarkerBoundKey, string>>({
     awal: '00:00',
+    awalEnd: '00:00',
     reff: '00:00',
+    reffEnd: '00:00',
     akhir: '00:00',
     endSec: '00:00',
   });
+
+  const syncDraftsFromMarkers = (m: KaraokeMarkers) => {
+    setTimeDrafts({
+      awal: formatTime(m.awal),
+      awalEnd: formatTime(m.awalEnd),
+      reff: formatTime(m.reff),
+      reffEnd: formatTime(m.reffEnd),
+      akhir: formatTime(m.akhir),
+      endSec: formatTime(m.endSec),
+    });
+  };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -90,7 +112,11 @@ export function App() {
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const loaded = await listTracks();
+      const loadedRaw = await listTracks();
+      const loaded = loadedRaw.map((tr) => ({
+        ...tr,
+        markers: normalizeMarkers(tr.markers, tr.duration),
+      }));
       if (!alive) return;
       setTracks(loaded);
       if (loaded[0]) {
@@ -129,12 +155,7 @@ export function App() {
   useEffect(() => {
     if (!activeTrack) return;
     setExportTitle(activeTrack.title);
-    setTimeDrafts({
-      awal: formatTime(activeTrack.markers.awal),
-      reff: formatTime(activeTrack.markers.reff),
-      akhir: formatTime(activeTrack.markers.akhir),
-      endSec: formatTime(activeTrack.markers.endSec),
-    });
+    syncDraftsFromMarkers(normalizeMarkers(activeTrack.markers, activeTrack.duration));
     karaokeEngine.syncSettings(
       activeTrack.markers,
       activeTrack.crossfadeSec,
@@ -233,23 +254,28 @@ export function App() {
     );
   };
 
-  const handleMarkerChange = (target: MarkerKey | 'endSec', rawSec: number) => {
+  const handleMarkerChange = (target: MarkerBoundKey, rawSec: number) => {
     if (!activeTrack) return;
     const maxDur = Math.max(1, snap.duration || activeTrack.duration);
     const val = Math.round(clamp(rawSec, 0, maxDur) * 10) / 10;
-    const nextMarkers = { ...activeTrack.markers, [target]: val };
-    if (target === 'akhir' && nextMarkers.endSec <= val) {
+    const cur = normalizeMarkers(activeTrack.markers, maxDur);
+    const nextMarkers: KaraokeMarkers = { ...cur, [target]: val };
+
+    if (target === 'awal' && nextMarkers.awalEnd < val) {
+      nextMarkers.awalEnd = val;
+    } else if (target === 'awalEnd' && val < nextMarkers.awal) {
+      nextMarkers.awal = val;
+    } else if (target === 'reff' && nextMarkers.reffEnd < val) {
+      nextMarkers.reffEnd = val;
+    } else if (target === 'reffEnd' && val < nextMarkers.reff) {
+      nextMarkers.reff = val;
+    } else if (target === 'akhir' && nextMarkers.endSec <= val) {
       nextMarkers.endSec = Math.min(maxDur, val + Math.max(4, activeTrack.fadeOutSec));
+    } else if (target === 'endSec' && val < nextMarkers.akhir) {
+      nextMarkers.akhir = Math.max(0, val - 0.5);
     }
-    if (target === 'endSec' && val < nextMarkers.akhir) {
-      nextMarkers.akhir = Math.max(0, val - 1);
-    }
-    setTimeDrafts({
-      awal: formatTime(nextMarkers.awal),
-      reff: formatTime(nextMarkers.reff),
-      akhir: formatTime(nextMarkers.akhir),
-      endSec: formatTime(nextMarkers.endSec),
-    });
+
+    syncDraftsFromMarkers(nextMarkers);
     updateTrackFields(activeTrack.id, { markers: nextMarkers });
   };
 
@@ -295,12 +321,7 @@ export function App() {
     try {
       const duration = await karaokeEngine.loadBlob(file);
       const markers = embedded?.markers
-        ? {
-            awal: clamp(embedded.markers.awal, 0, Math.max(0, duration - 0.5)),
-            reff: clamp(embedded.markers.reff, 0, Math.max(0, duration - 0.5)),
-            akhir: clamp(embedded.markers.akhir, 0, Math.max(0, duration - 0.2)),
-            endSec: clamp(embedded.markers.endSec, 1, duration),
-          }
+        ? normalizeMarkers(embedded.markers, duration)
         : suggestDefaultMarkers(duration);
 
       const restoredLyrics = embedded?.markers?.lyrics ?? embedded?.lyrics ?? createEmptyLyrics();
@@ -327,12 +348,7 @@ export function App() {
       setTracks((prev) => [newTrack, ...prev]);
       setActiveTrackId(newTrack.id);
       setExportTitle(newTrack.title);
-      setTimeDrafts({
-        awal: formatTime(newTrack.markers.awal),
-        reff: formatTime(newTrack.markers.reff),
-        akhir: formatTime(newTrack.markers.akhir),
-        endSec: formatTime(newTrack.markers.endSec),
-      });
+      syncDraftsFromMarkers(newTrack.markers);
       karaokeEngine.syncSettings(newTrack.markers, newTrack.crossfadeSec, newTrack.fadeOutSec);
       if (isVideo) {
         setActiveMenu('tools');
@@ -455,12 +471,7 @@ export function App() {
       setActiveTrackId(track.id);
       setVideoObjectUrl(null);
       setExportTitle(track.title);
-      setTimeDrafts({
-        awal: formatTime(track.markers.awal),
-        reff: formatTime(track.markers.reff),
-        akhir: formatTime(track.markers.akhir),
-        endSec: formatTime(track.markers.endSec),
-      });
+      syncDraftsFromMarkers(track.markers);
       karaokeEngine.syncSettings(track.markers, track.crossfadeSec, track.fadeOutSec);
       await karaokeEngine.loadBlob(blob);
       setNotice({
@@ -521,9 +532,62 @@ export function App() {
     }
   };
 
-  const displayedMarker: MarkerKey =
-    (snap.isCrossfading && snap.crossfadeTarget) || snap.activeMarker || 'awal';
-  const activeLyricText = activeTrack?.lyrics?.[displayedMarker]?.trim() ?? '';
+  const handleAiAlign = async () => {
+    const buffer = karaokeEngine.getAudioBuffer();
+    if (!activeTrack || !buffer) {
+      setNotice({
+        kind: 'err',
+        text: 'Muat video atau audio terlebih dahulu sebelum menjalankan analisis AI Google.',
+      });
+      return;
+    }
+
+    setAiBusy(true);
+    setAiStatus('Menyiapkan analisis…');
+    setNotice(null);
+
+    try {
+      const result = await alignMarkersAndLyricsWithAI({
+        title: exportTitle || activeTrack.title,
+        buffer,
+        videoUrl: activeTrack.sourceType === 'video' ? videoUrl : null,
+        existingLyrics: activeTrack.lyrics,
+        onStatus: setAiStatus,
+      });
+
+      const normalized = normalizeMarkers(result.markers, buffer.duration);
+      const nextLyrics: KaraokeLyrics = {
+        awal: result.lyrics.awal || activeTrack.lyrics?.awal || '',
+        reff: result.lyrics.reff || activeTrack.lyrics?.reff || '',
+        akhir: result.lyrics.akhir || activeTrack.lyrics?.akhir || '',
+      };
+
+      syncDraftsFromMarkers(normalized);
+      updateTrackFields(activeTrack.id, {
+        markers: normalized,
+        lyrics: nextLyrics,
+      });
+
+      setNotice({
+        kind: 'ok',
+        text: `AI Google selesai menyelaraskan! AWAL ${formatTime(normalized.awal)}–${formatTime(normalized.awalEnd)} · REFF ${formatTime(normalized.reff)}–${formatTime(normalized.reffEnd)} · AKHIR ${formatTime(normalized.akhir)}–${formatTime(normalized.endSec)}.${result.notes ? ` ${result.notes}` : ''}`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Analisis AI Google gagal.',
+      });
+    } finally {
+      setAiBusy(false);
+      setAiStatus('');
+    }
+  };
+
+  const displayedMarker: MarkerKey | null =
+    (snap.isCrossfading && snap.crossfadeTarget) || snap.activeMarker;
+  const activeLyricText = displayedMarker
+    ? activeTrack?.lyrics?.[displayedMarker]?.trim() ?? ''
+    : '';
   const trackHasLyrics = hasAnyLyrics(activeTrack?.lyrics);
 
   const handleDrop = (e: React.DragEvent) => {
@@ -862,7 +926,7 @@ export function App() {
                       </div>
                     )}
                     {/* Optional Automatic Marker-Synced Lyrics Overlay on Video */}
-                    {showVideoLyrics && activeLyricText && (
+                    {showVideoLyrics && displayedMarker && activeLyricText && (
                       <div className="pointer-events-none absolute inset-x-4 bottom-4 flex justify-center">
                         <div className="max-w-3xl rounded-xl bg-black/75 border border-white/[0.15] px-5 py-3 text-center shadow-xl">
                           <div
@@ -920,10 +984,12 @@ export function App() {
                           <span className="text-violet-300">
                             Pindah halus ke {snap.crossfadeTarget ? MARKER_META[snap.crossfadeTarget].label : 'posisi baru'}…
                           </span>
-                        ) : (
+                        ) : displayedMarker ? (
                           <span className={MARKER_META[displayedMarker].textColor}>
                             {MARKER_META[displayedMarker].label}
                           </span>
+                        ) : (
+                          <span className="text-slate-400">Intro / Jeda Musik</span>
                         )}
                       </div>
                       {/* Subtle Live Signal Bar */}
@@ -1039,55 +1105,112 @@ export function App() {
                 />
               </div>
 
-              {/* 4. Marker Time Setup & Crossfade Smoothness Controls */}
-              <div className="rounded-xl bg-[#12151E] border border-white/[0.08] p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
-                {/* Manual mm:ss inputs + 1-click capture */}
-                <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {(['awal', 'reff', 'akhir', 'endSec'] as const).map((key) => {
-                    const isEnd = key === 'endSec';
-                    const meta = isEnd ? null : MARKER_META[key];
+              {/* 4. Marker Time Range Setup (Mulai & Akhir per Bagian) + Crossfade Smoothness */}
+              <div className="rounded-xl bg-[#12151E] border border-white/[0.08] p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">
+                      Batas Menit:Detik Tiap Bagian Lirik (Mulai – Akhir)
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Sesuaikan batas mulai &amp; akhir untuk AWAL, REFF, dan AKHIR agar lirik berganti tepat sesuai lagu, atau pakai AI Google di bawah.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!snap.loaded || aiBusy}
+                    onClick={() => void handleAiAlign()}
+                    className="h-9 px-3.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {aiBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    {aiBusy ? aiStatus || 'Menganalisis…' : 'Sesuaikan dengan AI Google'}
+                  </button>
+                </div>
+
+                {/* 3 Range Cards: AWAL (Mulai-Akhir), REFF (Mulai-Akhir), AKHIR (Mulai-Akhir) */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {(['awal', 'reff', 'akhir'] as MarkerKey[]).map((key) => {
+                    const meta = MARKER_META[key];
+                    const range = MARKER_RANGE_KEYS[key];
+                    const startVal = activeTrack.markers[range.start];
+                    const endVal = activeTrack.markers[range.end];
+                    const lenSec = Math.max(0, endVal - startVal);
                     return (
                       <div
                         key={key}
-                        className="rounded-lg bg-[#0B0D12] border border-white/[0.08] p-2.5 space-y-2"
+                        className={`rounded-xl bg-[#0B0D12] border ${meta.borderSoft} p-3 space-y-2.5`}
                       >
-                        <div className="flex items-center gap-1.5 text-[11px] font-bold">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: meta ? meta.hex : '#cbd5e1' }}
-                          />
-                          <span className="text-slate-200">{meta ? meta.label : 'BATAS AKHIR'}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={timeDrafts[key]}
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              setTimeDrafts((prev) => ({ ...prev, [key]: raw }));
-                              const parsed = parseTime(raw);
-                              if (parsed !== null) handleMarkerChange(key, parsed);
-                            }}
-                            placeholder="00:00"
-                            className="flex-1 min-w-0 h-8 rounded bg-[#12151E] border border-white/[0.12] px-2 font-mono text-xs tabular-nums text-white focus:outline-none focus:border-violet-400"
-                          />
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: meta.hex }}
+                            />
+                            <span className="text-white">{meta.label}</span>
+                            <span className="font-mono text-[10px] text-slate-400 font-normal">
+                              ({formatTime(lenSec)})
+                            </span>
+                          </div>
                           <button
                             type="button"
                             disabled={!snap.loaded}
-                            onClick={() => handleMarkerChange(key, snap.currentTime)}
-                            title="Ambil waktu lagu saat ini"
-                            className="h-8 px-2 rounded bg-[#171B26] hover:bg-violet-600 border border-white/[0.1] text-[11px] font-semibold text-slate-200 hover:text-white cursor-pointer disabled:opacity-40"
+                            onClick={() => karaokeEngine.jumpToMarker(key)}
+                            className="h-6 px-2 rounded bg-[#171B26] hover:bg-white/[0.1] border border-white/[0.1] text-[10px] font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                            title={`Putar dari mulai ${meta.label}`}
                           >
-                            Set
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                            Uji
                           </button>
                         </div>
+
+                        {([
+                          { bound: range.start, label: 'Mulai', title: 'Ambil waktu lagu saat ini sebagai mulai' },
+                          {
+                            bound: range.end,
+                            label: key === 'akhir' ? 'Akhir (Batas MP3)' : 'Akhir',
+                            title: 'Ambil waktu lagu saat ini sebagai akhir',
+                          },
+                        ] as const).map((item) => (
+                          <div key={item.bound} className="space-y-1">
+                            <div className="text-[10px] font-medium text-slate-400">
+                              {item.label}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={timeDrafts[item.bound]}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setTimeDrafts((prev) => ({ ...prev, [item.bound]: raw }));
+                                  const parsed = parseTime(raw);
+                                  if (parsed !== null) handleMarkerChange(item.bound, parsed);
+                                }}
+                                placeholder="00:00"
+                                className="flex-1 min-w-0 h-8 rounded bg-[#12151E] border border-white/[0.12] px-2 font-mono text-xs tabular-nums text-white focus:outline-none focus:border-violet-400"
+                              />
+                              <button
+                                type="button"
+                                disabled={!snap.loaded}
+                                onClick={() => handleMarkerChange(item.bound, snap.currentTime)}
+                                title={item.title}
+                                className="h-8 px-2.5 rounded bg-[#171B26] hover:bg-violet-600 border border-white/[0.1] text-[11px] font-semibold text-slate-200 hover:text-white cursor-pointer disabled:opacity-40"
+                              >
+                                Set
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     );
                   })}
                 </div>
 
                 {/* Crossfade & Fade-out Smoothness Sliders */}
-                <div className="lg:col-span-4 rounded-lg bg-[#0B0D12] border border-white/[0.08] p-3 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-lg bg-[#0B0D12] border border-white/[0.08] p-3">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-slate-300 font-medium">Kehalusan Pindah (Crossfade)</span>
@@ -1134,10 +1257,10 @@ export function App() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold text-white">
-                      Lirik Tertanam (Otomatis Berubah Mengikuti Penanda)
+                      Lirik Tertanam (Otomatis Berubah Mengikuti Penanda Menit:Detik)
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Isi lirik untuk bagian AWAL, REFF, dan AKHIR. Lirik ini ikut tertanam ke dalam file MP3 HD (tag ID3v2 <span className="font-mono text-slate-200">USLT</span> + data penanda).
+                      Ketik lirik manual atau klik <span className="text-violet-300 font-medium">Sesuaikan dengan AI Google</span> agar AI membaca video/audio dan menyelaraskan lirik beserta menit:detiknya sebelum diubah ke MP3 HD.
                     </p>
                   </div>
                 </div>
@@ -1145,14 +1268,20 @@ export function App() {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {(['awal', 'reff', 'akhir'] as MarkerKey[]).map((key) => {
                     const meta = MARKER_META[key];
+                    const range = MARKER_RANGE_KEYS[key];
                     return (
                       <label key={key} className="block space-y-1.5">
-                        <div className="flex items-center gap-1.5 text-xs font-bold">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: meta.hex }}
-                          />
-                          <span className="text-slate-200">Lirik {meta.label}</span>
+                        <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: meta.hex }}
+                            />
+                            <span className="text-slate-200">Lirik {meta.label}</span>
+                          </span>
+                          <span className={`font-mono text-[10px] font-semibold tabular-nums ${meta.textColor}`}>
+                            {formatTime(activeTrack.markers[range.start])}–{formatTime(activeTrack.markers[range.end])}
+                          </span>
                         </div>
                         <textarea
                           rows={4}

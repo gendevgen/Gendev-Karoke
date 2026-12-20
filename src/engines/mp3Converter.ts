@@ -129,19 +129,32 @@ export async function exportTrimmedMp3WithMarkers(
     chunks.push(new Uint8Array(flushed.buffer.slice(flushed.byteOffset, flushed.byteOffset + flushed.byteLength)));
   }
 
-  // Adjusted markers relative to the newly trimmed file
+  // Adjusted 6-boundary markers relative to the newly trimmed file
+  const adjAwal = Math.round(clamp(options.markers.awal - startSec, 0, Math.max(0, durationSec - 0.5)) * 10) / 10;
+  const adjReff = Math.round(clamp(options.markers.reff - startSec, 0, Math.max(0, durationSec - 0.5)) * 10) / 10;
+  const adjAkhir = Math.round(clamp(options.markers.akhir - startSec, 0, Math.max(0, durationSec - 0.2)) * 10) / 10;
+  const adjEnd = Math.round(durationSec * 10) / 10;
+  const adjAwalEnd =
+    Math.round(clamp((options.markers.awalEnd ?? options.markers.reff) - startSec, adjAwal, adjEnd) * 10) / 10;
+  const adjReffEnd =
+    Math.round(clamp((options.markers.reffEnd ?? options.markers.akhir) - startSec, adjReff, adjEnd) * 10) / 10;
+
   const adjustedMarkers: KaraokeMarkers = {
-    awal: Math.round(clamp(options.markers.awal - startSec, 0, Math.max(0, durationSec - 0.5)) * 10) / 10,
-    reff: Math.round(clamp(options.markers.reff - startSec, 0, Math.max(0, durationSec - 0.5)) * 10) / 10,
-    akhir: Math.round(clamp(options.markers.akhir - startSec, 0, Math.max(0, durationSec - 0.2)) * 10) / 10,
-    endSec: Math.round(durationSec * 10) / 10,
+    awal: adjAwal,
+    awalEnd: adjAwalEnd,
+    reff: adjReff,
+    reffEnd: adjReffEnd,
+    akhir: adjAkhir,
+    endSec: adjEnd,
   };
 
   const payload: EmbeddedMarkerPayload = {
-    v: 1,
+    v: 2,
     title: options.title,
     awal: adjustedMarkers.awal,
+    awalEnd: adjustedMarkers.awalEnd,
     reff: adjustedMarkers.reff,
+    reffEnd: adjustedMarkers.reffEnd,
     akhir: adjustedMarkers.akhir,
     endSec: adjustedMarkers.endSec,
     crossfadeSec: options.crossfadeSec,

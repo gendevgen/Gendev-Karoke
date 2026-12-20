@@ -126,7 +126,7 @@ export async function generateDemoWorshipMp3(
   const rendered = await offline.startRendering();
 
   const title = 'Kasih-Mu Besar (Demo Uji)';
-  const markers = { awal: 0, reff: 12, akhir: 24, endSec: 36 };
+  const markers = { awal: 0, awalEnd: 12, reff: 12, reffEnd: 24, akhir: 24, endSec: 36 };
   const lyrics = {
     awal: 'Ku bersyukur atas kasih-Mu\nYang setia menjaga langkahku',
     reff: 'Kasih-Mu besar bagi jiwaku\nSungguh mulia nama-Mu Tuhan\nKu menyembah selamanya',

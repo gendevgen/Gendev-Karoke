@@ -277,13 +277,26 @@ export function readEmbeddedMarkers(
                     }
                   : undefined;
 
+              const awalVal = Math.max(0, parsed.awal);
+              const reffVal = Math.max(0, parsed.reff);
+              const akhirVal = Math.max(0, parsed.akhir);
+              const endVal =
+                typeof parsed.endSec === 'number' ? Math.max(1, parsed.endSec) : akhirVal + 8;
               markers = {
-                v: 1,
+                v: parsed.v === 2 ? 2 : 1,
                 title: typeof parsed.title === 'string' ? parsed.title : title || 'Lagu Karaoke',
-                awal: Math.max(0, parsed.awal),
-                reff: Math.max(0, parsed.reff),
-                akhir: Math.max(0, parsed.akhir),
-                endSec: typeof parsed.endSec === 'number' ? Math.max(1, parsed.endSec) : parsed.akhir + 8,
+                awal: awalVal,
+                awalEnd:
+                  typeof parsed.awalEnd === 'number'
+                    ? Math.max(awalVal, parsed.awalEnd)
+                    : reffVal,
+                reff: reffVal,
+                reffEnd:
+                  typeof parsed.reffEnd === 'number'
+                    ? Math.max(reffVal, parsed.reffEnd)
+                    : akhirVal,
+                akhir: akhirVal,
+                endSec: endVal,
                 crossfadeSec:
                   typeof parsed.crossfadeSec === 'number'
                     ? Math.max(0.4, Math.min(3.5, parsed.crossfadeSec))

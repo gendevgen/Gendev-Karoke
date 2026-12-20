@@ -66,16 +66,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Cache node_modules
         uses: actions/cache@v4
         with:
           path: node_modules
-          key: web-nm-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json') }}
+          key: web-nm-${{ runner.os }}-${{ hashFiles('package.json', 'bun.lock') }}
+          restore-keys: |
+            web-nm-${{ runner.os }}-
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Update versi package.json (build-time)
         run: npm version "${{ steps.ver.outputs.version }}" --no-git-tag-version --allow-same-version
