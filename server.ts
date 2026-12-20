@@ -400,6 +400,121 @@ app.post('/api/ai/align-markers', async (req, res) => {
   }
 });
 
+app.post('/api/ai/ocr-frames', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error:
+          'OCR Google AI belum tersedia (GEMINI_API_KEY belum terpasang di Settings > Secrets). Gunakan mode Offline Tesseract.js.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { frames?: FrameInput[] };
+    const safeFrames = Array.isArray(body.frames)
+      ? body.frames
+          .filter(
+            (f): f is FrameInput =>
+              Boolean(f) &&
+              typeof f.timeSec === 'number' &&
+              Number.isFinite(f.timeSec) &&
+              typeof f.dataBase64 === 'string' &&
+              f.dataBase64.length > 0 &&
+              f.dataBase64.length < 900_000
+          )
+          .slice(0, 8)
+      : [];
+
+    if (safeFrames.length === 0) {
+      res.status(400).json({ error: 'Tidak ada frame valid yang dikirim untuk OCR.' });
+      return;
+    }
+
+    const inputBlocks: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image'; mime_type: string; data: string }
+    > = [
+      {
+        type: 'text',
+        text: [
+          `Anda menerima ${safeFrames.length} frame berurutan dari video karaoke MP4 (indeks frame 0 sampai ${safeFrames.length - 1}).`,
+          'Bacalah SELURUH teks yang terlihat di SETIAP AREA frame (jangan hanya lirik; baca juga judul, pencipta, nama penyanyi, penanda bagian seperti INTRO/VERSE/REFF/BRIDGE/ENDING, instruksi, watermark, dll). Jangan membuang teks yang kurang jelas.',
+          'Kelompokkan tiap baris teks ke salah satu category: "lirik", "judul", "penyanyi", "penanda_bagian", "instruksi", "lainnya".',
+          'Berikan bounding box perkiraan ter-normalisasi 0..1 ({ x, y, w, h }) dan nilai confidence 0..100.',
+        ].join('\n'),
+      },
+    ];
+
+    safeFrames.forEach((frame, idx) => {
+      inputBlocks.push({
+        type: 'text',
+        text: `[frameIndex=${idx}, time=${formatMmSs(frame.timeSec)}]`,
+      });
+      inputBlocks.push({
+        type: 'image',
+        mime_type: 'image/jpeg',
+        data: frame.dataBase64,
+      });
+    });
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'Anda adalah mesin OCR presisi tinggi untuk video karaoke Bahasa Indonesia & Inggris. Kembalikan hanya JSON valid sesuai schema tanpa membuang teks non-lirik.',
+      input: inputBlocks,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  frameIndex: { type: 'integer' },
+                  text: { type: 'string' },
+                  category: {
+                    type: 'string',
+                    enum: ['lirik', 'judul', 'penyanyi', 'penanda_bagian', 'instruksi', 'lainnya'],
+                  },
+                  confidence: { type: 'number' },
+                  bbox: {
+                    type: 'object',
+                    properties: {
+                      x: { type: 'number' },
+                      y: { type: 'number' },
+                      w: { type: 'number' },
+                      h: { type: 'number' },
+                    },
+                    required: ['x', 'y', 'w', 'h'],
+                  },
+                },
+                required: ['frameIndex', 'text', 'category', 'confidence', 'bbox'],
+              },
+            },
+          },
+          required: ['items'],
+        },
+      },
+    });
+
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      res.status(502).json({ error: 'Respons OCR Google AI kosong.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText) as { items?: unknown[] };
+    res.json({ items: Array.isArray(parsed.items) ? parsed.items : [] });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Gagal menjalankan OCR Google AI.';
+    res.status(500).json({ error: message });
+  }
+});
+
 async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

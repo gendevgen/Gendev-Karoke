@@ -1,0 +1,48 @@
+name: Build Native Tauri 2 Windows (Optional)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tauri-win:
+    name: Build Tauri 2 EXE (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo & target
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: npm install --legacy-peer-deps
+
+      - name: Build frontend
+        shell: bash
+        run: npm run build
+
+      - name: Install Tauri CLI v2 & build Windows installer
+        shell: bash
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo tauri build --bundles nsis
+
+      - name: Upload Tauri installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gendev-smart-karaoke-tauri-windows
+          path: src-tauri/target/release/bundle/nsis/*.exe
